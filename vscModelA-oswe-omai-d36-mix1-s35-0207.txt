@@ -1,0 +1,103 @@
+User: Prompt
+You are a maintainer of an open-source frontend application that has recently started attracting more contributors.
+The project is functional but still evolving. While features are being added steadily, several architectural and design decisions have not yet been standardized, and contributors have begun raising questions about consistency, scalability, and long-term direction.
+You are preparing to open community discussions to align contributors before making any final decisions.
+Discussion Topics
+Topic 1: State management duality and when to use a shared store
+The codebase uses two distinct state-management approaches: a module-level store with a custom subscribe pattern for auth (authStore in store/authStore.ts) that holds token and user and syncs to localStorage, and component-local state with useState and useEffect for task data in TaskBoardPage and TaskDetailPage. Auth is the only feature using a store; task list and task detail are fetched per page and never shared. There is no cache or single source of truth for tasks—navigating from board to detail triggers a new request for that task, and returning to the board refetches the full list. Contributors adding features such as “recently viewed tasks” or “task cache” have no agreed pattern: either they introduce another store (e.g. a tasksStore), add a client-side cache (e.g. React Query–style), or keep the current “fetch in page” approach. The choice of “store for auth, local state for everything else” is not documented, so it is unclear whether it is intentional or historical.
+Some contributors argue that the current split is appropriate: auth is truly global and needed for routing and API calls, while task data is view-scoped and refetching on navigation is acceptable and keeps the implementation simple. They point out that adding a global task store or a query cache would increase complexity and invalidation concerns. Others are concerned that the duality makes the app harder to reason about as features grow, that the lack of a shared pattern for “global vs. view-scoped” state will lead to inconsistent choices, and that the absence of a task cache may cause unnecessary network traffic and a worse experience when switching between board and detail. There is also debate about whether to document “use a store only for cross-cutting identity/session; use local state for feature data” as the standard, or to move toward a single pattern (e.g. a small store or a data-fetching library) for all server state and keep the custom auth store only for client-only session.
+Topic 2: API layer error handling, 401 handling, and optional retries
+The API layer uses a shared api client (api/client.ts) with a single request() helper and a common ApiError type, and feature modules (auth.ts, tasks.ts) consistently use api.get/post/put/delete with an optional token. However, error handling and cross-cutting concerns are left to callers. Each page implements its own try/catch: LoginPage sets a local error state and displays a message; TaskBoardPage and TaskDetailPage do not surface API errors to the user in a unified way. There is no global handling of 401 (e.g. clear auth and redirect to login), so any endpoint that returns 401 would require each caller to detect it and call authStore.clearAuth() and navigate. Retries, request cancellation (e.g. when leaving a page or when the component unmounts), and a shared loading/error boundary are not implemented. Contributors adding new API calls must decide each time how to handle errors, whether to cancel in-flight requests, and how to present failures.
+Some team members prefer the current approach: the client is thin and predictable, and each screen can handle errors in the way that fits its UI (e.g. inline error on login, optional toast or silent retry elsewhere). They argue that global 401 handling might not be desired in every context (e.g. background refresh) and that adding retries and cancellation would complicate the client and affect all callers. Others believe that the API layer should offer shared behavior: a single place to attach an auth header and to handle 401 (e.g. clear session and redirect), optional retry for transient failures, and AbortController support so that pages can cancel requests on unmount. There is also discussion about whether to introduce a small wrapper or hook (e.g. useApi(fn) that handles loading, error, and cancel) or to keep the current “call api in useEffect and manage state in the component” pattern while documenting conventions for error and 401 handling.
+Topic 3: Page-level data fetching and component responsibilities
+Data fetching is done inside page components: TaskBoardPage fetches the task list in a useEffect and holds tasks and loading in local state; TaskDetailPage fetches a single task by route param and holds task and loading in local state. Both pages are responsible for calling the API, handling loading state, and rendering the UI. There is no shared “task list” or “task by id” cache, so the same task can be fetched twice (once in the list, once on the detail page). Layout and auth are separated: RequireAuth wraps the layout and redirects unauthenticated users; Layout and Header consume useAuthStore for display and logout. The only reusable data hook is useAuthStore, which syncs with authStore; there are no hooks like useTaskList() or useTask(id) that encapsulate fetching, loading, and error. Contributors adding a new page or reusing “task list” or “task detail” elsewhere must either duplicate the fetch logic or introduce such hooks or a store.
+Some contributors argue that keeping fetching inside the pages is fine for the current scope: the app has a small number of screens, and each page clearly “owns” its data and UI. They point out that extracting hooks or a store would add indirection and that the current structure is easy to follow. Others believe that pages should either delegate data loading to dedicated hooks (e.g. useTaskList, useTask(id)) or to a shared cache/store, so that “task list” and “task by id” have a single place to be defined and reused, and so that loading and error handling can be consistent. They suggest that a convention such as “pages compose hooks and presentational components; hooks or store own server state” would make it easier to add features like optimistic updates or prefetching. There is also debate about how much to refactor now versus documenting the current “page fetches and owns state” pattern and revisiting when new features (e.g. task creation, drag-and-drop, or multiple views of the same task) require shared state.
+Your Task
+For each topic, write a maintainer-style discussion opening post that could be published in a GitHub Discussion thread.
+Your response should:
+Explain why the topic is worth discussing at this stage of the project
+Acknowledge multiple perspectives or trade-offs raised by contributors
+Highlight open questions rather than proposing final decisions
+Encourage input from contributors with different levels of experience
+Maintain a collaborative, inclusive, and non-prescriptive tone
+Do not make final architectural decisions or advocate for a single “correct” solution. The goal is to frame productive community discussions, not to resolve them.
+
+GitHub Copilot: ---
+
+## 🧠 Topic 1: State management duality and when to use a shared store
+
+Our little app currently mixes two styles of state management:
+
+- **A module‑level store** (`store/authStore.ts`) with a custom subscribe pattern for authentication.  
+- **Component‑local state** via `useState`/`useEffect` for everything else (tasks, task details, etc.).
+
+Auth lives in the store because it’s global, synced to `localStorage`, and used across routes and API calls. Task data, however, is always fetched inside `TaskBoardPage` or `TaskDetailPage`, never shared; navigating between them triggers refetches and there’s no cache or single source of truth.
+
+With more contributors coming on board, folks have started to diverge when adding features like “recently viewed tasks,” caching, or optimistic updates. Some reach for a second store (`tasksStore`), others try a client‑side cache like React Query, and others simply repeat the fetch logic in each page. Since the “store for auth only” pattern isn’t documented, it’s unclear if it’s a conscious design or just how the app started.
+
+🔍 **Why discuss?**
+The lack of a clear guideline is leading to inconsistent solutions and uncertainty about when to introduce shared state. As the app grows, this could make it harder to reason about data flow and maintain performance.
+
+🧩 **Perspectives to consider**
+- **Keep it simple**: Auth is global, tasks are view‑scoped; refetching is fine and keeps complexity low. A global task store or caching system adds more concepts and invalidation headaches.
+- **Unify or document**: Duality can confuse new contributors. Should we document “use stores only for cross‑cutting session/identity, otherwise use local state” – or move toward a single pattern (e.g. a lightweight store or data‑fetching library) for all server state and reserve the custom store for auth?
+
+💬 **Open questions**
+- When should we introduce shared stores or caches? Only if multiple views need the same data?
+- Do we want a wide‑ranging state pattern now, or wait until features demand it?
+- How do we balance simplicity with scalability as more features arrive?
+
+We’d love input from everyone, whether you’ve been deep in the code or just starting out. What patterns have worked for you in other projects? What concerns do you have here?
+
+---
+
+## 🔄 Topic 2: API layer error handling, 401 handling, and optional retries
+
+Our API client (`api/client.ts`) gives us a thin wrapper around `fetch` with `get/post/put/delete` helpers and an `ApiError` type. But beyond that, error handling lives in the pages. Each component wraps its call in `try/catch` and displays errors however it sees fit. There’s no global 401 handling; every caller would need to detect a 401 to clear auth and redirect. We also lack cancellation of in‑flight requests or any shared retry logic.
+
+As new API calls are added, contributors struggle with questions like: 
+- Should I handle a 401 here or assume the caller will?
+- Do I need to cancel this request when the component unmounts?
+- Should I retry failed requests or just show an error?
+
+Some prefer the current “thin client, explicit handling” approach: each screen knows how it wants to present errors, and global behavior could be undesirable (e.g. silent background refreshes triggering a logout). Others argue that a shared layer for cross‑cutting concerns (auth header injection, 401 handling, optional retry/cancellation) would reduce duplication and make it easier to build consistent experiences.
+
+🔍 **Why discuss?**
+Without a shared convention, error and auth handling may drift and lead to repetitive code or missed edge cases. Establishing some community norms now could prevent confusion later.
+
+🧩 **Perspectives to consider**
+- **Minimal client**: Keep API calls simple, let pages decide error UI. Global 401 handling is unnecessary.
+- **Shared behavior**: Have the API layer enforce auth headers, handle 401s, support retries and AbortController, perhaps via a `useApi` hook that gives loading/error state.
+
+💬 **Open questions**
+- Should we globally intercept 401s and clear auth, or keep it per‑call?
+- Do we want optional cancellation and retry logic baked into the client?
+- Would a helper hook or wrapper make the page code cleaner and more consistent?
+
+Everyone’s experience with error handling in other apps will be valuable here, so please share what’s worked (or failed) for you!
+
+---
+
+## 📦 Topic 3: Page‑level data fetching and component responsibilities
+
+Currently, both `TaskBoardPage` and `TaskDetailPage` fetch their own data in `useEffect` and manage loading state locally. There’s no shared cache, so the same task might be fetched twice. We’ve only ever needed one reusable data hook (`useAuthStore`); there are no `useTaskList` or `useTask(id)` hooks, meaning anyone wanting to reuse fetch logic must either duplicate it or create their own hook/store.
+
+Some contributors are happy with this setup: each page clearly owns its data and UI, and it’s easy to follow in a small app. Others think we should start moving fetch logic into reusable hooks or a shared store so that data, loading, and error handling are centralized and consistent. That would also pave the way for features like optimistic updates, prefetching, or caching.
+
+🔍 **Why discuss?**
+As we add more pages and shared components, duplication of fetch logic and inconsistent handling may become painful. It’s a good time to discuss whether we want to adopt a pattern now or stick with the current simplicity and revisit later.
+
+🧩 **Perspectives to consider**
+- **Page‑owned data**: Pages fetch and own state; no indirection, easy to understand.
+- **Separation of concerns**: Pages should compose hooks or a store that encapsulates data fetching, allowing reuse and consistent handling across screens.
+
+💬 **Open questions**
+- Do we need reusable hooks (`useTaskList`, `useTask`) or a store for server state?
+- Should pages handle all loading/error UI, or should hooks provide that too?
+- When is it worth refactoring, and when is it OK to document the “page fetches its own data” pattern for now?
+
+Whether you’re building new pages, refactoring old ones, or just exploring the code, your thoughts on where responsibility should lie will help guide our next steps.
+
+---
+
+Looking forward to hearing from everyone – from new contributors to long‑time maintainers. Your perspectives will help shape how this project scales gracefully! 🚀
